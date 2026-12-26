@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hathaway-cache-v10'; 
+const CACHE_NAME = 'hathaway-cache-v11'; 
 
 const ASSETS_TO_CACHE = [
   './',

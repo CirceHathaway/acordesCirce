@@ -18,6 +18,8 @@ const firebaseConfig = {
 const scale = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const flatMap = { "Db": "C#", "Eb": "D#", "Gb": "F#", "Ab": "G#", "Bb": "A#" };
 const scaleSpanish = ["DO", "DO#", "RE", "RE#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI"];
+const scaleDegreesMajor = ["I", "bII", "II", "bIII", "III", "IV", "bV", "V", "bVI", "VI", "bVII", "VII"];
+const scaleDegreesMinor = ["I", "bII", "II", "III", "#III", "IV", "bV", "V", "VI", "#VI", "VII", "#VII"];
 const filterKeys = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /* --- ESTADO GLOBAL (CON PERSISTENCIA) --- */
@@ -25,7 +27,7 @@ let activeFilters = { type: null, key: null, search: '', singer: null };
 let displaySongs = []; 
 let currentSongIndex = -1; 
 let currentSemitones = 0; 
-let isSpanish = false; 
+let notationMode = 'en'; // 'en' | 'es' | 'degrees'
 let currentSectionNoteId = null;
 
 // NUEVO: Carga el respaldo de la nube de forma instantánea al abrir la app
@@ -115,14 +117,27 @@ window.filterByKey = function(selectedKey) {
     window.applyGlobalFilters(); 
 }
 
+/* --- NORMALIZACIÓN DE TEXTO PARA BÚSQUEDA --- */
+function normalizeText(text) {
+    if (!text) return '';
+    return String(text)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '') // Quita tildes, diéresis y convierte ñ -> n
+        .toLowerCase()
+        .replace(/\s+/g, ' ') // Evita errores por dobles espacios
+        .trim();
+}
+
 window.applyGlobalFilters = function() { 
-    //Mezcla canciones .json con la nube
+    // Mezcla canciones .json con la nube
     let allMergedSongs = [...songs];
-    if(window.customSongsFirebase) {
+    if (window.customSongsFirebase) {
         Object.keys(window.customSongsFirebase).forEach(key => {
             allMergedSongs.push({ ...window.customSongsFirebase[key], fbId: key, isCustom: true });
         });
     }
+
+    const query = normalizeText(activeFilters.search);
 
     let filtered = allMergedSongs.filter(song => { 
         if (activeFilters.type && song.type !== activeFilters.type) return false; 
@@ -144,15 +159,26 @@ window.applyGlobalFilters = function() {
             }
         }
 
-        if (activeFilters.search) { 
-            const query = activeFilters.search.toLowerCase(); 
-            const matchesTitle = song.title.toLowerCase().includes(query); 
-            const matchesArtist = song.artist.toLowerCase().includes(query); 
-            if (!matchesTitle && !matchesArtist) return false; 
+        if (query) { 
+            const normalizedTitle = normalizeText(song.title);
+            const normalizedArtist = normalizeText(song.artist);
+            if (!normalizedTitle.includes(query) && !normalizedArtist.includes(query)) return false; 
         } 
         return true; 
     }); 
-    filtered.sort((a, b) => a.title.localeCompare(b.title)); 
+
+    // Si hay búsqueda, prioriza las canciones que EMPIEZAN con lo escrito
+    if (query) {
+        filtered.sort((a, b) => {
+            const aStarts = normalizeText(a.title).startsWith(query) ? 0 : 1;
+            const bStarts = normalizeText(b.title).startsWith(query) ? 0 : 1;
+            if (aStarts !== bStarts) return aStarts - bStarts;
+            return a.title.localeCompare(b.title);
+        });
+    } else {
+        filtered.sort((a, b) => a.title.localeCompare(b.title));
+    }
+
     displaySongs = filtered; 
     renderTable(displaySongs); 
     updateFilterVisuals();  
@@ -163,10 +189,40 @@ window.filterByType = function(type) {
     window.applyGlobalFilters(); 
 }
 
+window.toggleClearSearchBtn = function(value) {
+    const btn = document.getElementById('btnClearSearch');
+    if (btn) btn.classList.toggle('visible', value.length > 0);
+}
+
 window.filterSongs = function() { 
-    const query = document.getElementById('searchInput').value; 
+    const input = document.getElementById('searchInput');
+    const query = input ? input.value : '';
     activeFilters.search = query; 
+    window.toggleClearSearchBtn(query);
     window.applyGlobalFilters(); 
+}
+
+window.clearSearch = function(event) {
+    if (event) event.stopPropagation();
+    const input = document.getElementById('searchInput');
+    if (!input) return;
+    input.value = '';
+    activeFilters.search = '';
+    window.toggleClearSearchBtn('');
+    window.applyGlobalFilters();
+    input.focus();
+}
+
+window.exitMobileSearch = function() {
+    const input = document.getElementById('searchInput');
+    if (input) {
+        input.value = '';
+        input.blur();
+    }
+    activeFilters.search = '';
+    window.toggleClearSearchBtn('');
+    document.body.classList.remove('mobile-search-active');
+    window.applyGlobalFilters();
 }
 
 window.sortSongs = function(criteria) { 
@@ -180,14 +236,21 @@ window.sortSongs = function(criteria) {
 }
 
 window.resetFilters = function() { 
-    activeFilters = { type: null, key: null, search: '' }; 
-    document.getElementById('searchInput').value = ''; 
+    activeFilters = { type: null, key: null, search: '', singer: null }; 
+    const input = document.getElementById('searchInput');
+    if (input) input.value = '';
+    window.toggleClearSearchBtn('');
     window.applyGlobalFilters(); 
 }
 
 window.filterByArtist = function(artistName) { 
     const searchInput = document.getElementById('searchInput'); 
-    if(searchInput) { searchInput.value = artistName; activeFilters.search = artistName; window.applyGlobalFilters(); } 
+    if (searchInput) {
+        searchInput.value = artistName;
+        activeFilters.search = artistName;
+        window.toggleClearSearchBtn(artistName);
+        window.applyGlobalFilters();
+    } 
     if(window.event) window.event.stopPropagation(); 
 }
 
@@ -316,6 +379,32 @@ window.onload = function() {
         }
         if (chatInput) chatInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') window.sendMessage(); });
         if (stickerInput) stickerInput.addEventListener('change', handleStickerSelection);
+
+        const searchInput = document.getElementById('searchInput');
+        if (searchInput) {
+            searchInput.addEventListener('focus', () => {
+                if (window.innerWidth <= 768) {
+                    document.body.classList.add('mobile-search-active');
+                    window.scrollTo(0, 0);
+                }
+            });
+
+            searchInput.addEventListener('blur', () => {
+                // Espera 200ms para que el toque en una canción o en "+" no se desplace antes de registrarse
+                setTimeout(() => {
+                    if (document.activeElement !== searchInput) {
+                        document.body.classList.remove('mobile-search-active');
+                    }
+                }, 200);
+            });
+
+            searchInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    searchInput.blur(); // Cierra el teclado pero deja los resultados filtrados en pantalla
+                }
+            });
+        }
     }
     setTimeout(initFirebase, 10); 
 };
@@ -325,6 +414,10 @@ window.addEventListener('popstate', (event) => { if (isChatOpen) { window.toggle
 
 /* --- LÓGICA MUSICAL --- */
 window.openSong = function(indexInGlobalArray) {
+    const searchInput = document.getElementById('searchInput');
+    if (searchInput) searchInput.blur();
+    document.body.classList.remove('mobile-search-active');
+
     if (window.location.hash === '#song') history.replaceState({ view: 'song' }, null, '#song');
     else history.pushState({ view: 'song' }, null, '#song');
 
@@ -401,6 +494,7 @@ function renderSongViewUI(song, indexInGlobalArray) {
     
     updateSongView();
     updateChordIcon();
+    updateNotationButton();
     window.scrollTo(0,0);
 }
 
@@ -536,14 +630,17 @@ function updateSongView() {
         }
     }
 
-    // --- NUEVO CÓDIGO (TRANSPOSICIÓN Y MÚLTIPLES CANTANTES) ---
+    // --- TRANSPOSICIÓN, MÚLTIPLES CANTANTES E INDICADOR DE TONO ---
+    // En modo grados sigue mostrando la nota real en inglés
     document.querySelectorAll('.song-key-display').forEach(el => {
-        let cleanRoot = song.key.replace('m', '');
-        let isMinor = song.key.includes('m');
-        let displayedNote = transformNote(cleanRoot);
+        const trimmedKey = (song.key || '').trim();
+        const rootMatch = trimmedKey.match(/^[A-G][#b]?/);
+        const cleanRoot = rootMatch ? rootMatch[0] : trimmedKey;
+        const isMinor = /^[A-G][#b]?m(?!aj)/.test(trimmedKey);
+        const keyMode = notationMode === 'degrees' ? 'en' : notationMode;
+        const displayedNote = transformNote(cleanRoot, false, keyMode);
         el.innerText = isMinor ? displayedNote + 'm' : displayedNote;
     });
-    // --- HASTA ACÁ ---
 
     let tempDiv = document.createElement('div');
     tempDiv.innerHTML = htmlOutput;
@@ -551,9 +648,9 @@ function updateSongView() {
     const chords = tempDiv.querySelectorAll('.chord');
     chords.forEach(element => {
         let parts = element.innerText.split('/');
-        let newChord = transformNote(parts[0]);
+        let newChord = transformNote(parts[0].trim(), false);
         if (parts.length > 1) {
-            let newBass = transformNote(parts[1]);
+            let newBass = transformNote(parts[1].trim(), true);
             element.innerText = newChord + "/" + newBass;
         } else {
             element.innerText = newChord;
@@ -591,25 +688,90 @@ function updateChordIcon() {
     });
 }
 
-function transformNote(noteStr) {
+function transformNote(noteStr, isBass = false, overrideMode = null) {
+    const mode = overrideMode || notationMode;
+    const mod12 = (n) => ((n % 12) + 12) % 12;
+
     let rootMatch = noteStr.match(/^[A-G][#b]?/);
     if (!rootMatch) return noteStr;
+
     let root = rootMatch[0];
     let suffix = noteStr.substring(root.length);
     if (flatMap[root]) root = flatMap[root];
+
     let index = scale.indexOf(root);
-    if (index !== -1) {
-        let newIndex = (index + currentSemitones + scale.length) % scale.length;
-        newIndex = (newIndex + scale.length) % scale.length;
-        let finalNote = isSpanish ? scaleSpanish[newIndex] : scale[newIndex];
-        return finalNote + suffix;
+    if (index === -1) return noteStr;
+
+    let newIndex = mod12(index + currentSemitones);
+
+    if (mode === 'degrees' && window.currentSongContext && window.currentSongContext.key) {
+        const songKey = window.currentSongContext.key.trim();
+        const keyRootMatch = songKey.match(/^[A-G][#b]?/);
+
+        if (keyRootMatch) {
+            let keyRoot = keyRootMatch[0];
+            if (flatMap[keyRoot]) keyRoot = flatMap[keyRoot];
+            const origKeyIndex = scale.indexOf(keyRoot);
+
+            if (origKeyIndex !== -1) {
+                const isMinorKey = /^[A-G][#b]?m(?!aj)/.test(songKey);
+                const transposedKeyIndex = mod12(origKeyIndex + currentSemitones);
+                const degreeIndex = mod12(newIndex - transposedKeyIndex);
+                const degreesScale = isMinorKey ? scaleDegreesMinor : scaleDegreesMajor;
+                let degree = degreesScale[degreeIndex];
+
+                // Menor o disminuido en minúscula (solo en la nota principal, no en el bajo)
+                if (!isBass) {
+                    if (/^(min|m)(?!aj)/.test(suffix)) {
+                        degree = degree.toLowerCase();
+                        suffix = suffix.replace(/^(min|m)/, '');
+                    } else if (/^(dim|°)/.test(suffix)) {
+                        degree = degree.toLowerCase();
+                    }
+                }
+                return degree + suffix;
+            }
+        }
     }
-    return noteStr;
+
+    let finalNote = mode === 'es' ? scaleSpanish[newIndex] : scale[newIndex];
+    return finalNote + suffix;
 }
 
 window.applyTranspose = function(amount) { currentSemitones += amount; updateSongView(); }
 window.resetTranspose = function() { currentSemitones = 0; updateSongView(); window.closeAllModals(); }
-window.toggleNotation = function() { isSpanish = !isSpanish; updateSongView(); }
+
+window.toggleNotation = function() {
+    const modes = ['en', 'es', 'degrees'];
+    const labels = {
+        en: 'Notación: Inglés (C, D, E)',
+        es: 'Notación: Español (DO, RE, MI)',
+        degrees: 'Notación: Grados (I, IV, V)'
+    };
+
+    const nextIndex = (modes.indexOf(notationMode) + 1) % modes.length;
+    notationMode = modes[nextIndex];
+
+    updateSongView();
+    updateNotationButton();
+    window.showNotification(labels[notationMode]);
+}
+
+function updateNotationButton() {
+    const titles = {
+        en: 'Notación: Inglés (C, D, E)',
+        es: 'Notación: Español (DO, RE, MI)',
+        degrees: 'Notación: Grados (I, IV, V)'
+    };
+
+    document.querySelectorAll('button[onclick="window.toggleNotation()"]').forEach(btn => {
+        btn.title = titles[notationMode];
+        btn.classList.remove('notation-es', 'notation-degrees');
+        if (notationMode === 'es') btn.classList.add('notation-es');
+        else if (notationMode === 'degrees') btn.classList.add('notation-degrees');
+    });
+}
+
 window.changeFontSize = function(amount) { currentFontSize += amount; if (currentFontSize < 8) currentFontSize = 8; if (currentFontSize > 30) currentFontSize = 30; localStorage.setItem('acordify_fontSize', currentFontSize); updateSongView(); }
 window.resetFontSize = function() { currentFontSize = 17; localStorage.setItem('acordify_fontSize', currentFontSize); updateSongView(); window.closeAllModals(); }
 
@@ -718,25 +880,6 @@ window.deleteSectionNote = function() {
     window.showNotification("Anotación eliminada 🗑️");
 }
 
-/* --- CLICK FUERA DE MODALES --- */
-window.onclick = function(event) {
-    let keyModal = document.getElementById('keyModal'); 
-    let subKeyModal = document.getElementById('subKeyModal'); 
-    let confirmModal = document.getElementById('confirmModal'); 
-    let commentModal = document.getElementById('commentModal'); 
-    let sectionNoteModal = document.getElementById('sectionNoteModal');
-    let liveModal = document.getElementById('liveModal');
-
-    if (keyModal && event.target === keyModal) window.closeKeyModal();
-    if (subKeyModal && event.target === subKeyModal) window.closeSubKeyModal();
-    if (confirmModal && event.target === confirmModal) window.closeConfirmModal();
-    if (commentModal && event.target === commentModal) window.closeCommentModal();
-    if (sectionNoteModal && event.target === sectionNoteModal) window.closeSectionNoteModal();
-    if (liveModal && event.target === liveModal) window.closeLiveModal();
-    
-    window.closeHamburgerDropdown(); 
-}
-
 function updateFilterVisuals() { 
     document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.classList.remove('active');
@@ -762,7 +905,11 @@ function updateFilterVisuals() {
 function renderTable(data) { 
     const tbody = document.getElementById('tableBody'); 
     if (!tbody) return; 
-    if (data.length === 0) { tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">No hay resultados.</td></tr>'; return; } 
+    if (data.length === 0) {
+        const hasExtraFilters = activeFilters.type || activeFilters.key || activeFilters.singer;
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:20px; color:#aaa;">No hay resultados.${hasExtraFilters ? `<br><button onclick="window.resetFilters()" style="margin-top:10px; background:#e55039; color:#fff; border:none; padding:6px 14px; border-radius:20px; font-weight:bold; cursor:pointer;">Quitar filtros activos</button>` : ''}</td></tr>`;
+        return;
+    }
     let htmlContent = ''; 
     data.forEach((song, index) => { 
         // Si es de Firebase usa su ID (texto), sino su index original en el arreglo local
